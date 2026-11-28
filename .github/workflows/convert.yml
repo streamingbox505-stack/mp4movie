@@ -3,13 +3,36 @@ on:
   schedule:
     - cron: "17 */2 * * *"     # kila masaa 2
   workflow_dispatch:
+    inputs:
+      shards:
+        description: "Idadi ya nakala za kuendesha pamoja (1-20)"
+        required: false
 concurrency:
   group: convert
-  cancel-in-progress: false     # run mbili zisigongane
+  cancel-in-progress: false     # run mbili kamili zisigongane
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      n: ${{ steps.m.outputs.n }}
+    steps:
+      - id: m
+        run: |
+          N="${{ github.event.inputs.shards || vars.SHARDS || '5' }}"
+          case "$N" in ''|*[!0-9]*) N=5;; esac
+          [ "$N" -lt 1 ] && N=1
+          [ "$N" -gt 20 ] && N=20
+          echo "n=$N" >> "$GITHUB_OUTPUT"
+          echo "matrix={\"shard\":[$(seq -s, 0 $((N-1)))]}" >> "$GITHUB_OUTPUT"
   convert:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 330
+    strategy:
+      fail-fast: false          # moja ikishindwa, zingine ziendelee
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,8 +45,10 @@ jobs:
           CF_API: https://tr-admin.jaynes-max.workers.dev   # si siri (ufunguo wa ADMIN_KEY ndio unalinda)
           ADMIN_KEY: ${{ secrets.ADMIN_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          BATCH: "3"            # chanzo kingine kila kimoja
-          BATCH_ABSALOM: "50"   # Absalom: 50 kwa kila run
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ needs.plan.outputs.n }}
+          BATCH: "3"            # chanzo kingine kila kimoja (kwa kila nakala)
+          BATCH_ABSALOM: "50"   # Absalom: 50 kwa kila nakala
           MAX_RUN_MIN: "300"    # usianze kazi mpya baada ya dakika 300
           NETS_SINCE_DAYS: "14"
           NETS_REPO: jaynesmaxtv/movie-file

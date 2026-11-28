@@ -24,6 +24,8 @@ def out_of_time():
 SOURCES = [s.strip() for s in os.environ.get("SOURCES", "absalom,movies,ngwele,netswahili").split(",") if s.strip()]
 SINCE_DAYS = int(os.environ.get("NETS_SINCE_DAYS", "14"))
 NETS_REPO = os.environ.get("NETS_REPO", "jaynesmaxtv/movie-file")
+SHARD = int(os.environ.get("SHARD", "0"))    # nakala ya job hii (0..SHARDS-1)
+SHARDS = int(os.environ.get("SHARDS", "1"))  # idadi ya nakala zinazoendeshwa pamoja
 api = HfApi(token=HF_TOKEN or None)
 
 
@@ -149,7 +151,7 @@ def run_cloudflare(source):
     stats = {"imefanikiwa": 0, "imeshindwa": 0, "ripoti_zimefika": 0, "ripoti_hazikufika": 0}
     try:
         while count < target and not out_of_time():
-            fresh = [j for j in cf("GET", f"/jobs?source={source}&limit=20").get("jobs", [])
+            fresh = [j for j in cf("GET", f"/jobs?source={source}&limit=20&shard={SHARD}&of={SHARDS}").get("jobs", [])
                      if (j.get("id") if j.get("id") is not None else j.get("key")) not in seen]
             if not fresh:
                 break  # hakuna kazi mpya (zilizobaki zimeshindwa mara hii na zitajaribiwa run ijayo)
@@ -351,9 +353,12 @@ def run_netswahili():
 
 
 if __name__ == "__main__":
+    print(f"nakala {SHARD + 1}/{SHARDS}")
     preflight()
     failed = False
     for s in SOURCES:
+        if s == "netswahili" and SHARD != 0:
+            continue  # netswahili inaendeshwa na nakala ya kwanza tu (haigawanyiki kwa id)
         try:
             run_netswahili() if s == "netswahili" else run_cloudflare(s)
         except Exception as e:  # noqa

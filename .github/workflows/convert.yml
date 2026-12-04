@@ -48,8 +48,17 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ needs.plan.outputs.n }}
           BATCH: "3"            # chanzo kingine kila kimoja (kwa kila nakala)
-          BATCH_ABSALOM: "50"   # Absalom: 50 kwa kila nakala
+          BATCH_ABSALOM: "50"   # Absalom series: 50 kwa kila nakala
+          BATCH_MOVIES: "20"    # Absalom filamu: 20 kwa kila nakala
           MAX_RUN_MIN: "300"    # usianze kazi mpya baada ya dakika 300
+          PUSH_EVERY: "30"      # faili 30 kwa commit moja ya Hugging Face
+          FLUSH_GB: "8"         # au pakia mapema ikifika GB 8 (diski ya runner ni ndogo)
+          FLUSH_MIN: "40"       # au faili ya kwanza ikikaa dakika 40
           NETS_SINCE_DAYS: "14"
-          NETS_REPO: jaynesmaxtv/movie-file
-          MAIN_REPO: jaynesmaxtv/movie-file
+          REPO_LIMIT_GB: "7000"   # kikomo cha akaunti ya HF (GB)
+          REPO_FULL_PCT: "85"     # ikifika asilimia hii, hamia akaunti inayofuata
+          NEXT_REPOS: ${{ vars.NEXT_REPOS }}   # mfano: akaunti2/movie-file:HF_TOKEN_2,akaunti3/movie-file:HF_TOKEN_3
+          HF_TOKEN_2: ${{ secrets.HF_TOKEN_2 }}
+          HF_TOKEN_3: ${{ secrets.HF_TOKEN_3 }}
+          HF_TOKEN_4: ${{ secrets.HF_TOKEN_4 }}
+          HF_TOKEN_5: ${{ secrets.HF_TOKEN_5 }}

@@ -115,8 +115,8 @@ def ensure_capacity():
     if used is None:
         print(f"[repo] ukubwa wa {repo} haujulikani")
         return
-    pct = used / (REPO_LIMIT_GB * 1024 ** 3) * 100
-    print(f"[repo] {repo}: {used / 1024 ** 3:.1f} GB ({scope}) = {pct:.0f}% ya {REPO_LIMIT_GB:.0f} GB")
+    pct = used / (REPO_LIMIT_GB * 1000 ** 3) * 100  # GB/TB za desimali, kama Hugging Face inavyoonyesha
+    print(f"[repo] {repo}: {used / 1000 ** 3:.0f} GB ({scope}) = {pct:.1f}% ya {REPO_LIMIT_GB:.0f} GB")
     if pct < REPO_FULL_PCT:
         return
     for item in NEXT_REPOS:

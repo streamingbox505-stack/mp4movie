@@ -86,8 +86,46 @@ def load_repos():
     return REPOS
 
 
+UPLOAD_REPO = None   # repo ya kuandika kwa run hii (kawaida ya mwisho; ikikataa, ya awali yenye ruhusa)
+BAD_REPOS = set()    # repo zilizokataa kuandika (401/403) kwenye run hii
+AUTH_FAIL = False
+AUTH_RE = re.compile(r"401|403|forbidden|unauthori[sz]ed|not authorized|permission", re.I)
+
+
 def active_repo():
-    return REPOS[-1]
+    return UPLOAD_REPO or REPOS[-1]
+
+
+def check_write(repo):
+    """Jaribu ruhusa ya kuandika kwenye repo kwa commit ya faili dogo ile ile (mara ya pili haileti commit mpya)."""
+    try:
+        api_for(repo).create_commit(repo_id=repo, repo_type="dataset",
+                                    operations=[CommitOperationAdd(path_in_repo=".convert-check", path_or_fileobj=b"ok\n")],
+                                    commit_message="convert: write check")
+        return True, ""
+    except Exception as e:  # noqa
+        msg = str(e)
+        if AUTH_RE.search(msg):
+            return False, msg[:160]
+        return True, ""  # kosa lingine (mtandao n.k.): usizuie kazi
+
+
+def pick_writable():
+    """Chagua repo ya kuandika: ya mwisho kwanza; ikikataa (403), jaribu ya awali. Inarudisha True kama imepatikana."""
+    global UPLOAD_REPO
+    cands = [REPOS[-1]] if os.environ.get("ALLOW_FALLBACK", "1") == "0" else list(reversed(REPOS))  # ALLOW_FALLBACK=0: usitumie repo za zamani
+    for r in cands:
+        if r in BAD_REPOS:
+            continue
+        ok, why = check_write(r)
+        if ok:
+            if r != REPOS[-1]:
+                print(f"[repo] ONYO: {REPOS[-1]} haikubali kuandika; natumia {r} kwa run hii", file=sys.stderr)
+            UPLOAD_REPO = r
+            return True
+        BAD_REPOS.add(r)
+        print(f"[repo] {r}: HAIRUHUSIWI kuandika ({why})", file=sys.stderr)
+    return False
 
 
 def account_used(repo):
@@ -136,6 +174,7 @@ def ensure_capacity():
             continue
         cf("POST", "/repos", json={"repo": name, "token_env": tok})
         load_repos()
+        globals()["UPLOAD_REPO"] = None
         print(f"[repo] REPO MPYA: {name} (akaunti nyingine) sasa inapokea video mpya")
         return
     print("[repo] akaunti ya sasa imekaribia kujaa lakini NEXT_REPOS haina repo mpya (weka kwenye variable NEXT_REPOS)")
@@ -254,21 +293,40 @@ class Batch:
             ensure_capacity()  # akaunti ikikaribia kujaa, hamia repo inayofuata kabla ya commit hii
         except Exception as e:  # noqa
             print("[repo] ensure_capacity imeshindwa:", str(e)[:100])
-        repo = active_repo()
+        global AUTH_FAIL
         ops = [CommitOperationAdd(path_in_repo=i["path"], path_or_fileobj=i["local"]) for i in items]
-        err = None
-        for attempt in range(4):
-            try:
-                api_for(repo).create_commit(repo_id=repo, repo_type="dataset", operations=ops,
-                                            commit_message=f"convert: {len(ops)} files")
-                err = None
-                break
-            except Exception as e:  # noqa
-                err = e
-                if attempt == 3 or not re.search(r"429|rate|timed? ?out|5\d\d|connection", str(e), re.I):
+        err, repo = None, active_repo()
+        while True:
+            repo = active_repo()
+            err = None
+            for attempt in range(4):
+                try:
+                    api_for(repo).create_commit(repo_id=repo, repo_type="dataset", operations=ops,
+                                                commit_message=f"convert: {len(ops)} files")
                     break
-                print(f"  commit imekataliwa ({str(e)[:80]}), nasubiri {60 * (attempt + 1)}s...")
-                time.sleep(60 * (attempt + 1))
+                except Exception as e:  # noqa
+                    err = e
+                    if AUTH_RE.search(str(e)) or attempt == 3 or not re.search(r"429|rate|timed? ?out|5\d\d|connection", str(e), re.I):
+                        break
+                    print(f"  commit imekataliwa ({str(e)[:80]}), nasubiri {60 * (attempt + 1)}s...")
+                    time.sleep(60 * (attempt + 1))
+            if err is not None and AUTH_RE.search(str(err)):
+                BAD_REPOS.add(repo)
+                print(f"[repo] {repo}: commit imekataliwa kwa ruhusa ({str(err)[:120]})", file=sys.stderr)
+                if pick_writable():
+                    continue  # jaribu tena faili zilezile kwenye repo nyingine yenye ruhusa
+                AUTH_FAIL = True  # hakuna repo yenye ruhusa
+            break
+        if AUTH_FAIL and err is not None:
+            # Tatizo la ruhusa si kosa la kazi: usiongeze majaribio, acha kazi zibaki pending kwa run ijayo
+            for i in items:
+                try:
+                    os.remove(i["local"])
+                except OSError:
+                    pass
+            self.errors += 1
+            print(f"COMMIT IMESHINDWA KWA RUHUSA ({len(items)} faili): kazi zinabaki pending. Angalia tokens za Hugging Face.", file=sys.stderr)
+            return
         for i in items:
             try:
                 (i["fail"]("hf_commit: " + str(err)[:150]) if err else i["ok"](repo))
@@ -307,7 +365,7 @@ def run_cloudflare(source):
     target, seen, count = BATCHES[source], set(), 0
     stats = {"imekusanywa": 0, "ipo_tayari": 0, "imeshindwa": 0}
     try:
-        while count < target and not out_of_time():
+        while count < target and not out_of_time() and not AUTH_FAIL:
             fresh = [j for j in cf("GET", f"/jobs?source={source}&limit=20&shard={SHARD}&of={SHARDS}").get("jobs", [])
                      if (j.get("id") if j.get("id") is not None else j.get("key")) not in seen]
             if not fresh:
@@ -315,8 +373,8 @@ def run_cloudflare(source):
             fresh = fresh[: target - count]
             print(f"[{source}] kazi: {len(fresh)} (jumla hadi sasa {count}/{target})")
             for j in fresh:
-                if out_of_time():
-                    print(f"[{source}] muda umeisha, zilizobaki zinasubiri run ijayo")
+                if out_of_time() or AUTH_FAIL:
+                    print(f"[{source}] naacha ({'tatizo la ruhusa ya HF' if AUTH_FAIL else 'muda umeisha'}), zilizobaki zinasubiri run ijayo")
                     return
                 seen.add(j.get("id") if j.get("id") is not None else j.get("key"))
                 count += 1
@@ -533,9 +591,15 @@ if __name__ == "__main__":
         print(f"MIPANGILIO MIBAYA: token ya repo {active_repo()} haipo (secret '{need.get('token_env') or 'HF_TOKEN'}' kwenye workflow)", file=sys.stderr)
         sys.exit(2)
     ensure_capacity()
+    if not pick_writable():
+        print("MIPANGILIO MIBAYA: hakuna repo yenye ruhusa ya kuandika. Hakikisha token ya akaunti ya repo (HF_TOKEN_2 n.k.) ni ya 'Write' au ina ruhusa ya kuandika kwenye repo hiyo.", file=sys.stderr)
+        sys.exit(2)
+    print(f"[repo] video zitapakiwa: {active_repo()}")
     failed = False
     try:
         for s in SOURCES:
+            if AUTH_FAIL:
+                break
             if s == "netswahili" and SHARD != 0:
                 continue  # netswahili inaendeshwa na nakala ya kwanza tu (haigawanyiki kwa id)
             try:
@@ -557,4 +621,4 @@ if __name__ == "__main__":
             print("[netswahili] n2 imeshindwa:", e, file=sys.stderr)
     print(f"muhtasari: commits {BATCHER.commits}, faili {BATCHER.files}, ripoti zilizoshindwa {REPORT_FAILS}")
     shutil.rmtree(STAGE, ignore_errors=True)
-    sys.exit(1 if (failed or REPORT_FAILS or BATCHER.errors) else 0)
+    sys.exit(1 if (failed or REPORT_FAILS or BATCHER.errors or AUTH_FAIL) else 0)
